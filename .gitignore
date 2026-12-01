@@ -1,0 +1,28 @@
+# Secrets, sessions & credentials (NEVER COMMIT)
+.secrets/
+.local/
+.env
+.env.*
+*session*.json
+*cookie*.json
+*token*.json
+
+# Raw health databases & large exports (NEVER COMMIT)
+health-data
+health-data/
+exports/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.db
+*.csv
+*.fit
+*.gpx
+*.tcx
+
+# Upstream reference clone & runtime caches
+huawei-health-cloud-export/
+**/node_modules/
+**/__pycache__/
+*.pyc
+*.tmp-*

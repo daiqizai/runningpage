@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Runner OS · 个人运动与生理状态全景台</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <!-- Top Telemetry Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">R</div>
+        <div>
+          <div class="brand-title">Runner OS · 个人运动状态全景台</div>
+          <div class="brand-sub">
+            <span><i class="dot-live"></i><span id="sync-caption">正在连接本地健康数据库...</span></span>
+            <span id="career-caption" class="mono"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="controls">
+        <button class="btn btn-icon" onclick="shiftDate(-1)" title="前一天">◀</button>
+        <select id="date-select" class="input mono" onchange="onDateSelect(this.value)"></select>
+        <button class="btn btn-icon" onclick="shiftDate(1)" title="后一天">▶</button>
+        <button class="btn" onclick="jumpLatest()">最新日</button>
+        <button id="sync-btn" class="btn btn-primary" onclick="triggerSync()">🔄 同步手表与云端</button>
+        <button class="btn btn-icon" onclick="toggleTheme()" id="theme-btn" title="切换深浅主题">☀️</button>
+      </div>
+    </header>
+
+    <!-- Primary Navigation -->
+    <nav class="nav-tabs">
+      <button class="nav-tab active" data-tab="overview" onclick="switchTab('overview')">📊 今日准备度 &amp; 负荷 PMC</button>
+      <button class="nav-tab" data-tab="sleep" onclick="switchTab('sleep')">🌙 睡眠心率 &amp; 逐搏心律显微镜</button>
+      <button class="nav-tab" data-tab="plan" onclick="switchTab('plan')">🗓️ 12周自适应冬训控制台</button>
+      <button class="nav-tab" data-tab="workouts" onclick="switchTab('workouts')">🏃 课表库 &amp; 逐秒间歇流拆解</button>
+    </nav>
+
+    <!-- TAB 1: OVERVIEW (Readiness + PMC + HRV Corridor) -->
+    <section id="tab-overview" class="tab-panel active">
+      <div class="grid-hero">
+        <!-- Left: Readiness Score & 4-Pillar Breakdown -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">身体准备度 (Readiness)</div>
+              <div class="card-sub" id="rdy-date-sub">基于个人 28 天滚动生理基线校准</div>
+            </div>
+            <span id="rdy-tier-pill" class="pill pill-emerald">--</span>
+          </div>
+
+          <div class="readiness-wrap">
+            <div class="gauge-box">
+              <svg viewBox="0 0 120 120" width="128" height="128">
+                <circle cx="60" cy="60" r="50" fill="none" stroke="rgba(148,163,184,0.15)" stroke-width="10" />
+                <circle id="gauge-arc" cx="60" cy="60" r="50" fill="none" stroke="var(--emerald)" stroke-width="10"
+                  stroke-linecap="round" stroke-dasharray="314.16" stroke-dashoffset="314.16"
+                  transform="rotate(-90 60 60)" style="transition: stroke-dashoffset 0.5s ease, stroke 0.3s ease;" />
+              </svg>
+              <div class="gauge-center">
+                <div id="rdy-score" class="gauge-score mono">--</div>
+                <div class="gauge-label">/ 100</div>
+              </div>
+            </div>
+
+            <div style="flex:1; min-width:0;">
+              <div id="rdy-headline" style="font-weight:700; font-size:14px; margin-bottom:5px;">--</div>
+              <div id="rdy-session" style="font-size:12.5px; color:var(--muted); margin-bottom:6px;">--</div>
+              <div id="rdy-cap" class="mono" style="font-size:12px; color:var(--primary);">--</div>
+            </div>
+          </div>
+
+          <div class="comp-list" id="rdy-components"></div>
+        </div>
+
+        <!-- Right: Plan Dispatch + 6 Core Load/Physiology KPIs -->
+        <div class="card" style="display:flex; flex-direction:column; justify-content:space-between;">
+          <div>
+            <div class="dispatch-box">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:4px;">
+                <span class="pill pill-primary" id="ov-week-badge">冬训进度</span>
+                <button class="btn" style="padding:3px 9px; font-size:12px;" onclick="switchTab('plan')">打开排课台 →</button>
+              </div>
+              <div class="dispatch-title" id="ov-dispatch-title">--</div>
+              <div class="dispatch-desc" id="ov-dispatch-desc">--</div>
+            </div>
+          </div>
+
+          <div class="grid-kpi-6" id="ov-kpi-grid"></div>
+        </div>
+      </div>
+
+      <!-- PMC Chart: CTL / ATL / TSB / Daily Run -->
+      <div class="card" style="margin-bottom:16px;">
+        <div class="card-header">
+          <div>
+            <div class="card-title">体能-疲劳-状态趋势图 (PMC: CTL / ATL / TSB &amp; 每日跑量)</div>
+            <div class="card-sub">蓝线=长期有氧体能 CTL(42d) · 紫红线=短期疲劳 ATL(7d) · 底部色柱=竞技状态 TSB(CTL-ATL) · 点击任意日期可回溯</div>
+          </div>
+          <div class="seg-group" id="pmc-range-group">
+            <button class="seg-btn" onclick="setHistoryDays(30)">30天</button>
+            <button class="seg-btn active" onclick="setHistoryDays(90)">90天</button>
+            <button class="seg-btn" onclick="setHistoryDays(180)">180天</button>
+            <button class="seg-btn" onclick="setHistoryDays(365)">1年</button>
+          </div>
+        </div>
+        <div class="chart-box">
+          <canvas id="pmc-canvas" class="chart-canvas" height="260"></canvas>
+        </div>
+      </div>
+
+      <!-- HRV Personal Corridor & Resting HR -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-title">睡眠 HRV 个人走廊 &amp; 晨起静息心率双轴追踪</div>
+            <div class="card-sub">绿色阴影=个人28天常态走廊 · 实心绿线=夜间睡眠 HRV(ms) · 橙色虚线=静息心率 RHR(bpm)</div>
+          </div>
+          <div class="mono card-sub" id="hrv-corridor-Readout"></div>
+        </div>
+        <div class="chart-box">
+          <canvas id="hrv-canvas" class="chart-canvas" height="230"></canvas>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: SLEEP & PPG ARRHYTHMIA MICROSCOPE -->
+    <section id="tab-sleep" class="tab-panel">
+      <div class="card" style="margin-bottom:16px;">
+        <div class="card-header">
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:10px;">
+            <span class="card-title">整夜睡眠心率、HRV 与分期显微镜</span>
+            <select id="sleep-night-select" class="input mono" onchange="loadSleepDetail(this.value)"></select>
+            <span id="sleep-buffer-pill" class="pill pill-primary">--</span>
+          </div>
+          <div id="sleep-stage-summary" class="mono card-sub"></div>
+        </div>
+
+        <div class="grid-kpi-6" id="sleep-kpi-grid" style="grid-template-columns: repeat(6, 1fr); margin-bottom:14px;"></div>
+
+        <!-- Hypnogram Stage Bar + Half-hour HR & HRV Dual Plot -->
+        <div class="chart-box">
+          <canvas id="sleep-traj-canvas" class="chart-canvas" height="255"></canvas>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <!-- H1..H8 Post-Sleep Cooling Curve vs Personal Rest Baseline -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">入睡后第 1–8 小时心率降温曲线 vs 休息日基准</div>
+              <div class="card-sub">一眼识别夜跑缓冲不足导致的「前半夜心血管加班」</div>
+            </div>
+          </div>
+          <div class="chart-box">
+            <canvas id="sleep-hcurve-canvas" class="chart-canvas" height="220"></canvas>
+          </div>
+        </div>
+
+        <!-- PPG Beat-to-Beat Arrhythmia Decoder -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">当晚手表 PPG 脉搏波筛查逐搏解码器</div>
+              <div class="card-sub" id="ppg-night-summary">点击下方任意一条记录查看 40 拍毫秒级原始间期</div>
+            </div>
+          </div>
+          <div class="chart-box" style="margin-bottom:10px;">
+            <canvas id="ppg-strip-canvas" class="chart-canvas" height="155"></canvas>
+          </div>
+          <div id="ppg-strip-caption" class="card-sub mono" style="margin-bottom:8px;"></div>
+          <div class="table-scroll" style="max-height:165px;">
+            <table class="data-table">
+              <thead>
+                <tr><th>时间</th><th>结果</th><th>均心</th><th>波形异常</th><th>自动形态诊断</th></tr>
+              </thead>
+              <tbody id="ppg-table-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: 12-WEEK ADAPTIVE TRAINING PLAN CONSOLE -->
+    <section id="tab-plan" class="tab-panel">
+      <div class="card" style="margin-bottom:16px;">
+        <div class="card-header">
+          <div>
+            <div class="card-title" id="plan-title">--</div>
+            <div class="card-sub" id="plan-goal-sub">--</div>
+          </div>
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px;">
+            <span class="card-sub">本周模式：</span>
+            <div class="seg-group" id="week-mode-group">
+              <button class="seg-btn" data-mode="normal" onclick="setWeekMode('normal')">正常进阶 (1.0×)</button>
+              <button class="seg-btn" data-mode="light" onclick="setWeekMode('light')">伤病/主动减量 (0.75×)</button>
+              <button class="seg-btn" data-mode="travel" onclick="setWeekMode('travel')">出差保底 (3跑)</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="dispatch-box" id="plan-dispatch-banner"></div>
+
+        <!-- Interactive 7-day strip (click to toggle busy/rest!) -->
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+          <span style="font-weight:600; font-size:13px;">本周日程（点击任意日期可一键标记 / 取消「请假免练休息日」，课表将实时重排）</span>
+          <span id="plan-week-km-stat" class="mono card-sub"></span>
+        </div>
+        <div class="week-strip" id="plan-week-strip"></div>
+
+        <!-- Weekly Session Pool -->
+        <div style="font-weight:600; font-size:13px; margin-bottom:8px;">本周课次池（手表同步后自动识别课型核销）</div>
+        <div class="pool-grid" id="plan-pool-grid"></div>
+      </div>
+
+      <!-- 12-Week Roadmap & Pace Zones -->
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">12 周三阶段周期路线全景 (W1–W12)</div>
+            <div class="card-sub">每 3 周渐进 + 1 周减量超量吸收</div>
+          </div>
+          <div class="roadmap-grid" id="plan-roadmap-grid"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">个人训练配速与心率靶区 &amp; 变更备注</div>
+          </div>
+          <div id="plan-pace-zones" style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:14px;"></div>
+          <div style="font-weight:600; font-size:12.5px; margin-bottom:6px; color:var(--muted);">最近动态调整日志</div>
+          <div id="plan-notes-list" style="font-size:12px; color:var(--muted); display:flex; flex-direction:column; gap:5px;"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: WORKOUT LIBRARY & SECOND-BY-SECOND STREAM ANALYZER -->
+    <section id="tab-workouts" class="tab-panel">
+      <!-- Weekly Mileage Intensity Stack -->
+      <div class="card" style="margin-bottom:16px;">
+        <div class="card-header">
+          <div>
+            <div class="card-title">近 28 周跑量与逐秒真实配速强度堆叠图</div>
+            <div class="card-sub">按每秒速度流拆解真实强度里程：玫瑰红 ≤4'30"/km(间歇/快节奏) · 琥珀黄 4'30"–5'00"/km(稳态M配) · 青绿 &gt;5'00"/km(轻松有氧)</div>
+          </div>
+          <div id="yearly-badges" class="mono card-sub" style="display:flex; gap:10px; flex-wrap:wrap;"></div>
+        </div>
+        <div class="chart-box">
+          <canvas id="weekly-stack-canvas" class="chart-canvas" height="220"></canvas>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <!-- Left: Filterable Workout Table -->
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">训练记录明细（点击查看逐秒曲线）</div>
+            <select id="workout-type-filter" class="input" onchange="loadWorkouts()">
+              <option value="">全部跑步课型</option>
+              <option value="interval">间歇课 (interval)</option>
+              <option value="tempo">阈值节奏跑 (tempo)</option>
+              <option value="time_trial_or_fast_tempo">比赛/测试快跑</option>
+              <option value="lsd">长距离耐力 (lsd)</option>
+              <option value="steady_mp">马拉松稳态 (steady_mp)</option>
+              <option value="easy_with_strides">慢跑+冲刺 (strides)</option>
+              <option value="easy">轻松有氧 (easy)</option>
+            </select>
+          </div>
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr><th>日期 / 时间</th><th>里程</th><th>均配</th><th>心率</th><th>识别结构</th></tr>
+              </thead>
+              <tbody id="workouts-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Right: Second-by-Second Pace + HR + Interval Bout Stream Analyzer -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title" id="stream-title">单次训练逐秒配速 &amp; 心率流拆解</div>
+              <div class="card-sub" id="stream-sub">选择左侧任意一次跑步加载逐秒遥测曲线</div>
+            </div>
+            <span id="stream-load-pill" class="pill pill-primary">--</span>
+          </div>
+
+          <div class="chart-box" style="margin-bottom:12px;">
+            <canvas id="workout-stream-canvas" class="chart-canvas" height="235"></canvas>
+          </div>
+
+          <div id="stream-bouts-box" style="font-size:12.5px;"></div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <div id="tooltip" class="chart-tooltip"></div>
+  <div id="toast" class="toast"></div>
+  <script src="./app.js"></script>
+</body>
+</html>

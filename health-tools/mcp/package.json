@@ -1,0 +1,8 @@
+{
+  "name": "personal-training-data-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.13" },
+  "dependencies": { "@modelcontextprotocol/sdk": "1.32.2", "zod": "^4.0.0" }
+}
