@@ -1,0 +1,18 @@
+{
+  "name": "Runner OS · 个人运动状态全景台",
+  "short_name": "Runner OS",
+  "description": "个人耐力训练、身体准备度、睡眠心率显微镜与生涯荣誉全景台",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#090d16",
+  "theme_color": "#090d16",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -20,6 +20,14 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 from zoneinfo import ZoneInfo
 
+from analytics import (
+    compute_aerobic_decoupling,
+    compute_gear_stats,
+    compute_insights_payload,
+    resolve_gear_path,
+    update_gear_config,
+)
+
 ZONE = ZoneInfo("Asia/Shanghai")
 HERE = Path(__file__).resolve().parent
 STATIC_DIR = HERE / "static"
@@ -988,7 +996,8 @@ def get_workout_detail(conn: sqlite3.Connection, wid: str) -> dict:
                 "max_hr": lp.get("max_heartrate"),
             })
 
-    return {"workout": w, "structure": structure, "stream": stream_points, "laps": laps, "splits": splits}
+    decoupling = compute_aerobic_decoupling(stream_points, structure["workout_type"] if structure else None)
+    return {"workout": w, "structure": structure, "decoupling": decoupling, "stream": stream_points, "laps": laps, "splits": splits}
 
 
 def get_sync_overview(conn: sqlite3.Connection) -> dict:
@@ -1152,6 +1161,8 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 elif path.startswith("/api/workout/"):
                     wid = unquote(path[len("/api/workout/"):])
                     self.send_json(get_workout_detail(conn, wid))
+                elif path == "/api/insights":
+                    self.send_json(compute_insights_payload(conn, resolve_gear_path(db_path)))
                 elif path == "/api/sync/status":
                     self.send_json({"live_job": dict(SYNC_STATE), "sync": get_sync_overview(conn)})
                 else:
@@ -1177,6 +1188,11 @@ class DashboardHandler(SimpleHTTPRequestHandler):
                 with open_ro_db(db_path) as conn:
                     eval_date = body.get("date")
                     self.send_json({"updated": True, "plan": evaluate_plan(conn, plan_path, eval_date)})
+            elif path == "/api/gear/update":
+                gear_path = resolve_gear_path(db_path)
+                update_gear_config(gear_path, body)
+                with open_ro_db(db_path) as conn:
+                    self.send_json({"updated": True, "gear": compute_gear_stats(conn, gear_path)})
             elif path == "/api/sync":
                 st = trigger_background_sync()
                 self.send_json({"triggered": True, "live_job": st})
@@ -1198,6 +1214,16 @@ def main() -> None:
     args = parser.parse_args()
 
     STATIC_DIR.mkdir(parents=True, exist_ok=True)
+    # Warm up stream analytics cache asynchronously on startup
+    def _warmup():
+        try:
+            db_p = resolve_db_path()
+            with open_ro_db(db_p) as conn:
+                compute_insights_payload(conn, resolve_gear_path(db_p))
+        except Exception:
+            pass
+    threading.Thread(target=_warmup, daemon=True).start()
+
     httpd = ReusableHTTPServer((args.host, args.port), DashboardHandler)
     print(f"Runner Status Dashboard listening on http://localhost:{args.port} (DB: {resolve_db_path()})", flush=True)
     httpd.serve_forever()

@@ -14,6 +14,9 @@ const STATE = {
   workoutsData: null,
   selectedWorkoutId: null,
   workoutDetail: null,
+  insights: null,
+  efMode: 'pace',
+  heatmapYear: '2026',
 };
 
 const TIER_META = {
@@ -118,6 +121,9 @@ function switchTab(tab) {
   } else if (tab === 'workouts') {
     if (!STATE.workoutsData) loadWorkouts();
     else requestAnimationFrame(() => { drawWeeklyStack(); drawWorkoutStream(); });
+  } else if (tab === 'insights') {
+    if (!STATE.insights) loadInsights();
+    else requestAnimationFrame(() => { drawEfChart(); renderHeatmap(); });
   } else if (tab === 'overview') {
     requestAnimationFrame(() => { drawPmcChart(); drawHrvChart(); });
   }
@@ -134,6 +140,8 @@ function redrawActiveCharts() {
   } else if (STATE.activeTab === 'workouts' && STATE.workoutsData) {
     drawWeeklyStack();
     drawWorkoutStream();
+  } else if (STATE.activeTab === 'insights' && STATE.insights) {
+    drawEfChart();
   }
 }
 
@@ -1373,6 +1381,18 @@ async function selectWorkout(wid) {
   document.getElementById('stream-sub').textContent = st?.structure_summary || w.name || '单次运动遥测流';
   document.getElementById('stream-load-pill').textContent = `负荷 ${w.training_load ? Math.round(w.training_load) : '--'} · 均心 ${w.avg_hr ? Math.round(w.avg_hr) : '--'} bpm`;
 
+  const decPill = document.getElementById('stream-decoup-pill');
+  const dec = detail.decoupling;
+  if (dec && dec.applicable) {
+    decPill.style.display = 'inline-flex';
+    const dPct = dec.decoupling_pct;
+    decPill.className = `pill ${dPct <= 3.5 ? 'pill-emerald' : (dPct <= 5.0 ? 'pill-primary' : 'pill-amber')}`;
+    decPill.textContent = `心率解耦 ${dPct >= 0 ? '+' : ''}${dPct}% (${dec.grade})`;
+    decPill.title = `前半 ${fmtPace(dec.first_half_pace_s)}/${dec.first_half_hr}bpm → 后半 ${fmtPace(dec.second_half_pace_s)}/${dec.second_half_hr}bpm`;
+  } else {
+    decPill.style.display = 'none';
+  }
+
   const bouts = st?.bouts || [];
   const box = document.getElementById('stream-bouts-box');
   if (bouts.length) {
@@ -1559,6 +1579,366 @@ function drawWorkoutStream() {
   canvas.onmouseleave = hideTooltip;
 }
 
+function fmtDurationClock(sec) {
+  if (!sec || !isFinite(sec)) return '--';
+  const sTot = Math.round(sec);
+  const h = Math.floor(sTot / 3600);
+  const m = Math.floor((sTot % 3600) / 60);
+  const s = sTot % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+/* ==================== TAB 5: PR WALL, AEROBIC EF, HEATMAP, GEAR & SILHOUETTES ==================== */
+async function loadInsights() {
+  const url = STATE.isStatic ? './data/insights.json' : './api/insights';
+  const data = await fetchJson(url);
+  STATE.insights = data;
+  if (data.heatmap?.years?.length && !data.heatmap.by_year[STATE.heatmapYear]) {
+    STATE.heatmapYear = data.heatmap.years[0].year;
+  }
+  renderPrAndPredictions(data);
+  renderShoeGrid(data.gear);
+  renderRouteSilhouettes(data.route_silhouettes || []);
+  renderHeatmap();
+  requestAnimationFrame(drawEfChart);
+}
+
+function renderPrAndPredictions(data) {
+  const tbody = document.getElementById('pr-table-body');
+  tbody.innerHTML = (data.best_efforts || []).map(row => {
+    const at = row.all_time;
+    const yt = row.ytd_2026;
+    const wid = at?.workout_id || '';
+    return `
+      <tr class="${wid ? 'clickable-row' : ''}" ${wid ? `onclick="openWorkoutFromPlan('${wid}')"` : ''}>
+        <td class="mono" style="font-weight:800;">${row.label}</td>
+        <td class="mono">
+          <b style="color:var(--emerald); font-size:13.5px;">${at ? fmtDurationClock(at.time_s) : '--'}</b>
+          ${at ? `<span style="color:var(--muted); font-size:11px; margin-left:4px;">(${at.day})</span>` : ''}
+        </td>
+        <td class="mono">${at ? `${fmtPace(at.pace_s_km)}/km` : '--'}${at?.avg_hr ? ` <span style="color:var(--muted)">· ${at.avg_hr}bpm</span>` : ''}</td>
+        <td class="mono">
+          ${yt ? `<b>${fmtDurationClock(yt.time_s)}</b> <span style="color:var(--muted); font-size:11px;">(${yt.day.slice(5)})</span>` : '--'}
+        </td>
+      </tr>
+    `;
+  }).join('');
+
+  const pred = data.predictions || {};
+  document.getElementById('pred-sub').textContent =
+    `锚定个人半马实绩 · 当前基础体能 ${pred.current_ctl ?? '--'} · 近6周最长跑 ${pred.longest_42d_km ?? '--'} km`;
+  document.getElementById('race-pred-grid').innerHTML = (pred.races || []).map(r => `
+    <div class="kpi-tile">
+      <div class="kpi-name">${r.label}</div>
+      <div class="kpi-val mono" style="color:var(--primary); font-size:19px;">${fmtDurationClock(r.pred_s)}</div>
+      <div class="kpi-foot mono">${fmtPace(r.pace_s_km)}/km · ${r.target_note}</div>
+    </div>
+  `).join('');
+
+  const ed = data.eddington || {};
+  const nexts = ed.next_targets || [];
+  document.getElementById('eddington-box').innerHTML = `
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:8px;">
+      <div>
+        <div style="font-weight:800; font-size:15px;">🏅 爱丁顿耐力勋章 · <span class="mono" style="color:var(--emerald); font-size:20px;">E = ${ed.current_e ?? 0}</span></div>
+        <div style="font-size:12px; color:var(--muted);">生涯累计已有 <b>${ed.current_e ?? 0}</b> 天单日跑满 <b>≥ ${ed.current_e ?? 0} km</b>（总出勤 ${ed.total_run_days ?? 0} 天）</div>
+      </div>
+    </div>
+    <div style="display:flex; flex-direction:column; gap:6px;">
+      ${nexts.slice(0, 2).map(nx => {
+        const pct = Math.min(100, Math.round((nx.have_days / nx.target_e) * 100));
+        return `
+          <div style="font-size:12px;">
+            <div style="display:flex; justify-content:space-between; margin-bottom:2px;" class="mono">
+              <span>冲击 <b>E = ${nx.target_e}</b> (≥${nx.target_e}km)</span>
+              <span style="color:var(--emerald);">已完成 ${nx.have_days}/${nx.target_e} 天 · 仅差 <b>${nx.need_more_days}</b> 次！</span>
+            </div>
+            <div class="bar-track"><div class="bar-fill" style="width:${pct}%; background:var(--emerald);"></div></div>
+          </div>
+        `;
+      }).join('')}
+    </div>
+  `;
+}
+
+function setEfMode(mode) {
+  STATE.efMode = mode;
+  document.querySelectorAll('#ef-mode-group .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.ef === mode));
+  document.getElementById('ef-sub').textContent = mode === 'pace'
+    ? '追踪每次稳态有氧跑「折合 145bpm 心率下的等效配速」—— 越往上代表同样心率跑得越快！'
+    : '追踪心脏每跳动 1 次身体向前推进的米数（速度 ÷ 心率）—— 直观反映每搏输出量与跑步经济性进化';
+  drawEfChart();
+}
+
+function drawEfChart() {
+  const setup = setupCanvas('ef-canvas', 235);
+  if (!setup || !STATE.insights) return;
+  const { canvas, ctx, w, h } = setup;
+  const pts = STATE.insights.aerobic_efficiency || [];
+  if (pts.length < 3) return;
+
+  const muted = cssVar('--muted', '#8fa1b8');
+  const grid = cssVar('--border', 'rgba(148,163,184,0.14)');
+  const cTrend = cssVar('--emerald', '#10b981');
+  const cDot = cssVar('--primary', '#38bdf8');
+  const isPace = STATE.efMode === 'pace';
+
+  const padL = 52, padR = 20, padT = 16, padB = h - 26;
+  const plotW = w - padL - padR, plotH = padB - padT;
+  const n = pts.length;
+  const xAt = i => padL + (i / (n - 1)) * plotW;
+
+  const rawVals = pts.map(p => isPace ? p.equiv_pace_145_s : p.meters_per_beat);
+  const vMin = Math.min(...rawVals) - (isPace ? 10 : 0.04);
+  const vMax = Math.max(...rawVals) + (isPace ? 10 : 0.04);
+  // For pace, smaller seconds (faster) is HIGHER on Y!
+  const yAt = v => isPace
+    ? padT + ((v - vMin) / Math.max(1, vMax - vMin)) * plotH
+    : padT + ((vMax - v) / Math.max(0.01, vMax - vMin)) * plotH;
+
+  ctx.font = '11.5px ui-monospace, SFMono-Regular, monospace';
+  for (let s = 0; s <= 4; s++) {
+    const val = vMin + (s / 4) * (vMax - vMin);
+    const y = yAt(val);
+    ctx.strokeStyle = grid; ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
+    ctx.fillStyle = muted; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+    ctx.fillText(isPace ? fmtPace(val) : `${val.toFixed(2)}m`, padL - 6, y);
+  }
+
+  // Individual run scatter dots
+  pts.forEach((p, i) => {
+    const val = isPace ? p.equiv_pace_145_s : p.meters_per_beat;
+    ctx.fillStyle = cDot; ctx.globalAlpha = 0.42;
+    ctx.beginPath(); ctx.arc(xAt(i), yAt(val), 3.0, 0, Math.PI * 2); ctx.fill();
+  });
+  ctx.globalAlpha = 1;
+
+  // 10-run rolling median trend line
+  ctx.beginPath();
+  pts.forEach((p, i) => {
+    const rv = isPace ? p.rolling_pace_145_s : p.rolling_mpb;
+    if (i === 0) ctx.moveTo(xAt(i), yAt(rv)); else ctx.lineTo(xAt(i), yAt(rv));
+  });
+  ctx.strokeStyle = cTrend; ctx.lineWidth = 2.6; ctx.stroke();
+
+  // X date labels
+  ctx.fillStyle = muted; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+  const step = Math.max(1, Math.floor(n / 8));
+  for (let i = 0; i < n; i += step) ctx.fillText(pts[i].day.slice(2, 7), xAt(i), padB + 6);
+
+  canvas.onmousemove = ev => {
+    const r = canvas.getBoundingClientRect();
+    const idx = Math.round(((ev.clientX - r.left - padL) / plotW) * (n - 1));
+    if (idx < 0 || idx >= n) { hideTooltip(); return; }
+    const p = pts[idx];
+    showTooltip(ev, `
+      <div class="mono" style="font-weight:700;">${p.day} · ${p.km} km</div>
+      <div class="mono">实跑配速/心率: <b>${fmtPace(p.pace_s_km)}/km</b> @ <b>${p.avg_hr} bpm</b></div>
+      <div class="mono" style="color:${cTrend}">145bpm等效配速: <b>${fmtPace(p.equiv_pace_145_s)}/km</b> (近10跑均值 ${fmtPace(p.rolling_pace_145_s)})</div>
+      <div class="mono">每搏推进距离: <b>${p.meters_per_beat} 米/跳</b></div>
+      <div style="color:var(--muted); font-size:11px; margin-top:2px;">点击查看当场逐秒曲线</div>
+    `);
+  };
+  canvas.onmouseleave = hideTooltip;
+  canvas.onclick = ev => {
+    const r = canvas.getBoundingClientRect();
+    const idx = Math.round(((ev.clientX - r.left - padL) / plotW) * (n - 1));
+    if (idx >= 0 && idx < n) openWorkoutFromPlan(pts[idx].id);
+  };
+}
+
+function setHeatmapYear(yr) {
+  STATE.heatmapYear = String(yr);
+  renderHeatmap();
+}
+
+function renderHeatmap() {
+  const hm = STATE.insights?.heatmap;
+  if (!hm) return;
+  const years = hm.years || [];
+  const yr = STATE.heatmapYear;
+  document.getElementById('heatmap-year-group').innerHTML = years.map(y =>
+    `<button class="seg-btn ${y.year === yr ? 'active' : ''}" onclick="setHeatmapYear('${y.year}')">${y.year}</button>`
+  ).join('');
+
+  const yStat = years.find(y => y.year === yr) || {};
+  document.getElementById('heatmap-year-stat').textContent =
+    `${yr} 年累计 ${yStat.total_km ?? 0} km · 出勤 ${yStat.run_days ?? 0} 天 · 活跃 ${yStat.active_weeks ?? 0} 周 · 质量课 ${yStat.quality_days ?? 0} 次 · 最长连跑 ${yStat.max_day_streak ?? 0} 天`;
+
+  const dayMap = hm.by_year[yr] || {};
+  // Build SVG 53 weeks x 7 days GitHub-style contribution calendar
+  const jan1 = new Date(`${yr}-01-01T00:00:00Z`);
+  const dec31 = new Date(`${yr}-12-31T00:00:00Z`);
+  const startOffset = (jan1.getUTCDay() + 6) % 7; // Monday=0 .. Sunday=6
+  const cell = 14, gap = 3, step = cell + gap;
+  const leftPad = 32, topPad = 20;
+
+  let rects = '';
+  let monthLabels = '';
+  let lastMonth = -1;
+  let cur = new Date(jan1);
+  let dayIdx = 0;
+
+  while (cur <= dec31) {
+    const iso = cur.toISOString().slice(0, 10);
+    const col = Math.floor((startOffset + dayIdx) / 7);
+    const row = (startOffset + dayIdx) % 7;
+    const x = leftPad + col * step;
+    const y = topPad + row * step;
+
+    const m = cur.getUTCMonth();
+    if (m !== lastMonth && row <= 2) {
+      monthLabels += `<text x="${x}" y="13" fill="var(--muted)" font-size="11" font-family="ui-monospace,monospace">${m + 1}月</text>`;
+      lastMonth = m;
+    }
+
+    const rec = dayMap[iso];
+    let fill = 'rgba(148,163,184,0.12)';
+    if (rec) {
+      if (rec.is_quality) fill = '#f43f5e';
+      else if (rec.km >= 15) fill = '#10b981';
+      else if (rec.km >= 9) fill = 'rgba(16,185,129,0.75)';
+      else fill = 'rgba(16,185,129,0.42)';
+    }
+    const clickAttr = rec ? `onclick="openWorkoutFromPlan('${rec.id}')" style="cursor:pointer"` : '';
+    const dataAttr = rec ? `data-iso="${iso}" data-km="${rec.km}" data-sum="${(rec.summary || '').replace(/"/g, '&quot;')}"` : `data-iso="${iso}"`;
+    rects += `<rect x="${x}" y="${y}" width="${cell}" height="${cell}" rx="3" fill="${fill}" class="hm-cell" ${dataAttr} ${clickAttr} />`;
+
+    cur.setUTCDate(cur.getUTCDate() + 1);
+    dayIdx += 1;
+  }
+
+  const totalCols = Math.ceil((startOffset + dayIdx) / 7);
+  const svgW = leftPad + totalCols * step + 10;
+  const svgH = topPad + 7 * step + 6;
+  const wdLabels = ['一', '', '三', '', '五', '', '日'].map((t, r) =>
+    t ? `<text x="6" y="${topPad + r * step + 11}" fill="var(--muted)" font-size="11">${t}</text>` : ''
+  ).join('');
+
+  const container = document.getElementById('heatmap-container');
+  container.innerHTML = `<svg width="${svgW}" height="${svgH}" style="display:block;">${monthLabels}${wdLabels}${rects}</svg>`;
+
+  container.querySelectorAll('.hm-cell').forEach(el => {
+    el.addEventListener('mousemove', ev => {
+      const iso = el.getAttribute('data-iso');
+      const km = el.getAttribute('data-km');
+      const sum = el.getAttribute('data-sum');
+      showTooltip(ev, km
+        ? `<div class="mono"><b>${iso}</b> · <b style="color:#10b981">${km} km</b></div><div style="font-size:11.5px; color:var(--muted);">${sum} (点击查看曲线)</div>`
+        : `<div class="mono">${iso} · 休息日</div>`
+      );
+    });
+    el.addEventListener('mouseleave', hideTooltip);
+  });
+}
+
+function renderShoeGrid(gear) {
+  const shoes = gear?.shoes || [];
+  const addBtn = document.getElementById('add-shoe-btn');
+  if (addBtn && STATE.isStatic) addBtn.style.display = 'none';
+
+  document.getElementById('shoe-grid').innerHTML = shoes.map(sh => {
+    const barCol = sh.wear_pct >= 92 ? 'var(--rose)' : (sh.wear_pct >= 75 ? 'var(--amber)' : sh.color || 'var(--emerald)');
+    const pillCls = sh.retired ? 'pill-amber' : (sh.wear_pct >= 92 ? 'pill-rose' : 'pill-emerald');
+    const shoeJson = encodeURIComponent(JSON.stringify(sh));
+    return `
+      <div class="shoe-card ${sh.retired ? 'retired' : ''}">
+        <div>
+          <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
+            <div>
+              <div style="font-weight:700; font-size:14.5px;">👟 ${sh.name}</div>
+              <div style="font-size:12px; color:var(--muted);">${sh.role || '跑步轮换'} · 启用自 ${sh.since}</div>
+            </div>
+            <span class="pill ${pillCls}" style="font-size:11.5px;">${sh.status}</span>
+          </div>
+
+          <div style="display:flex; justify-content:space-between; align-items:baseline; margin:12px 0 5px;" class="mono">
+            <span style="font-size:22px; font-weight:800;">${sh.total_km} <span style="font-size:13px; font-weight:500; color:var(--muted);">/ ${sh.max_km} km</span></span>
+            <span style="font-size:12px; color:var(--muted);">剩余 ${sh.remaining_km} km (${sh.wear_pct}%)</span>
+          </div>
+          <div class="bar-track" style="height:8px;"><div class="bar-fill" style="width:${Math.min(100, sh.wear_pct)}%; background:${barCol};"></div></div>
+        </div>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; padding-top:8px; border-top:1px solid var(--border); font-size:12px; color:var(--muted);" class="mono">
+          <span>${sh.runs_count} 跑 · 均配 ${sh.avg_pace_s_km ? fmtPace(sh.avg_pace_s_km) : '--'} · ${sh.avg_hr ? sh.avg_hr + 'bpm' : '--'}</span>
+          ${!STATE.isStatic ? `<button class="btn" style="padding:2px 8px; font-size:11.5px;" onclick="editShoe('${shoeJson}')">编辑</button>` : ''}
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+function openShoeModal(sh = null) {
+  if (STATE.isStatic) {
+    showToast('当前为 GitHub Pages 只读在线版，请在本地环境编辑跑鞋后同步发布');
+    return;
+  }
+  document.getElementById('shoe-id').value = sh?.id || '';
+  document.getElementById('shoe-name').value = sh?.name || '';
+  document.getElementById('shoe-role').value = sh?.role || '日常有氧缓冲';
+  document.getElementById('shoe-since').value = sh?.since || '2026-08-01';
+  document.getElementById('shoe-max-km').value = sh?.max_km ?? 700;
+  document.getElementById('shoe-init-km').value = sh?.initial_km ?? 0;
+  const types = new Set(sh?.auto_types || ['easy']);
+  document.querySelectorAll('#shoe-types-checks input[type="checkbox"]').forEach(cb => {
+    cb.checked = types.has(cb.value);
+  });
+  document.getElementById('shoe-modal').classList.add('open');
+}
+
+function editShoe(encoded) {
+  openShoeModal(JSON.parse(decodeURIComponent(encoded)));
+}
+
+function closeShoeModal() {
+  document.getElementById('shoe-modal').classList.remove('open');
+}
+
+async function saveShoeForm() {
+  const autoTypes = Array.from(document.querySelectorAll('#shoe-types-checks input:checked')).map(cb => cb.value);
+  const shoe = {
+    id: document.getElementById('shoe-id').value || undefined,
+    name: document.getElementById('shoe-name').value.trim() || '主力跑鞋',
+    role: document.getElementById('shoe-role').value.trim(),
+    since: document.getElementById('shoe-since').value || '2026-08-01',
+    max_km: Number(document.getElementById('shoe-max-km').value) || 700,
+    initial_km: Number(document.getElementById('shoe-init-km').value) || 0,
+    auto_types: autoTypes,
+  };
+  const res = await fetchJson('./api/gear/update', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'upsert_shoe', shoe }),
+  });
+  STATE.insights.gear = res.gear;
+  renderShoeGrid(res.gear);
+  closeShoeModal();
+  showToast('已保存跑鞋配置并重新统计里程');
+}
+
+function renderRouteSilhouettes(items) {
+  const strokeFor = t => {
+    if (['interval', 'race', 'time_trial_or_fast_tempo'].includes(t)) return '#f43f5e';
+    if (['lsd', 'tempo', 'steady_mp'].includes(t)) return '#f59e0b';
+    return '#10b981';
+  };
+  document.getElementById('silhouette-grid').innerHTML = items.map(it => {
+    const col = strokeFor(it.type);
+    const ptsAttr = (it.path || []).map(p => `${(p[0] * 100).toFixed(1)},${(p[1] * 100).toFixed(1)}`).join(' ');
+    return `
+      <div class="silhouette-tile" onclick="openWorkoutFromPlan('${it.id}')">
+        <svg viewBox="0 0 100 100" width="96" height="96" style="overflow:visible;">
+          <polyline points="${ptsAttr}" fill="none" stroke="${col}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"
+            style="filter: drop-shadow(0 0 4px ${col}66);" />
+        </svg>
+        <div class="mono" style="font-weight:700; font-size:12.5px; margin-top:4px;">${it.km} km <span style="color:var(--muted); font-weight:400;">· ${fmtPace(it.pace_s_km)}</span></div>
+        <div class="mono" style="font-size:11px; color:var(--subtle);">${it.day}</div>
+      </div>
+    `;
+  }).join('');
+}
+
 /* ==================== LIVE CLOUD SYNC ==================== */
 async function triggerSync() {
   const btn = document.getElementById('sync-btn');
@@ -1610,6 +1990,10 @@ async function triggerSync() {
   if (STATE.isStatic) {
     const syncBtn = document.getElementById('sync-btn');
     if (syncBtn) syncBtn.style.display = 'none';
+  }
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
 
   loadOverview(null).catch(err => {

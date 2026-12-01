@@ -7,6 +7,7 @@ import json
 import shutil
 from pathlib import Path
 
+from analytics import compute_insights_payload, resolve_gear_path
 from server import (
     ZONE,
     STATIC_DIR,
@@ -124,11 +125,16 @@ def export_all() -> dict:
             safe_det = {
                 "workout": sanitize_workout_row(det["workout"]),
                 "structure": det.get("structure"),
+                "decoupling": det.get("decoupling"),
                 "stream": clean_pts,
                 "splits": det.get("splits") or [],
             }
             write_json(DATA_DIR / "streams" / f"{wid}.json", safe_det)
             stream_count += 1
+
+        # 5. Advanced Insights (PR Wall, Race Predictor, Eddington, EF Curve, Heatmap, Gear, Privacy-Safe Silhouettes)
+        insights = compute_insights_payload(conn, resolve_gear_path(db_path))
+        write_json(DATA_DIR / "insights.json", insights)
 
     total_bytes = sum(f.stat().st_size for f in DATA_DIR.rglob("*.json"))
     summary = {

@@ -2,8 +2,15 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#090d16" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Runner OS" />
   <title>Runner OS · 个人运动与生理状态全景台</title>
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="apple-touch-icon" href="./icon.svg" />
+  <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
@@ -37,6 +44,7 @@
       <button class="nav-tab" data-tab="sleep" onclick="switchTab('sleep')">🌙 睡眠心率 &amp; 逐搏心律显微镜</button>
       <button class="nav-tab" data-tab="plan" onclick="switchTab('plan')">🗓️ 12周自适应冬训控制台</button>
       <button class="nav-tab" data-tab="workouts" onclick="switchTab('workouts')">🏃 课表库 &amp; 逐秒间歇流拆解</button>
+      <button class="nav-tab" data-tab="insights" onclick="switchTab('insights')">🏆 荣誉 · 效率 · 轨迹 · 跑鞋</button>
     </nav>
 
     <!-- TAB 1: OVERVIEW (Readiness + PMC + HRV Corridor) -->
@@ -300,7 +308,10 @@
               <div class="card-title" id="stream-title">单次训练逐秒配速 &amp; 心率流拆解</div>
               <div class="card-sub" id="stream-sub">选择左侧任意一次跑步加载逐秒遥测曲线</div>
             </div>
-            <span id="stream-load-pill" class="pill pill-primary">--</span>
+            <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+              <span id="stream-decoup-pill" class="pill pill-emerald" style="display:none;">--</span>
+              <span id="stream-load-pill" class="pill pill-primary">--</span>
+            </div>
           </div>
 
           <div class="chart-box" style="margin-bottom:12px;">
@@ -311,6 +322,148 @@
         </div>
       </div>
     </section>
+
+    <!-- TAB 5: PR HALL OF FAME, AEROBIC EFFICIENCY, HEATMAP, SHOE TRACKER & ROUTE WALL -->
+    <section id="tab-insights" class="tab-panel">
+      <!-- Row 1: Best Efforts PR Wall + Live Race Predictor & Eddington Badge -->
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">🏆 全距离最快分段殿堂 (Best Efforts PR 墙)</div>
+              <div class="card-sub">自动从 583 次跑步逐秒流中扫描出的历史最快分段（点击行直达当场配速曲线）</div>
+            </div>
+          </div>
+          <div class="table-scroll" style="max-height:360px;">
+            <table class="data-table">
+              <thead>
+                <tr><th>距离项目</th><th>生涯最快 (All-Time PB)</th><th>平均配速</th><th>2026 年度最快</th></tr>
+              </thead>
+              <tbody id="pr-table-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card" style="display:flex; flex-direction:column; justify-content:space-between;">
+          <div>
+            <div class="card-header">
+              <div>
+                <div class="card-title">🎯 当前完赛实力动态预测</div>
+                <div class="card-sub" id="pred-sub">结合个人半马基准、当前基础体能与近6周最长跑距离推算</div>
+              </div>
+            </div>
+            <div id="race-pred-grid" style="display:grid; grid-template-columns:1fr 1fr; gap:10px;"></div>
+          </div>
+
+          <!-- Eddington Number Medal -->
+          <div class="eddington-box" id="eddington-box"></div>
+        </div>
+      </div>
+
+      <!-- Row 2: Aerobic Efficiency Evolution Curve -->
+      <div class="card" style="margin-bottom:16px;">
+        <div class="card-header">
+          <div>
+            <div class="card-title">🔥 有氧效率进化曲线 (冬训硬实力晴雨表)</div>
+            <div class="card-sub" id="ef-sub">追踪每次稳态有氧跑「折合 145bpm 心率下的等效配速」—— 越往上代表同样心率跑得越快！</div>
+          </div>
+          <div class="seg-group" id="ef-mode-group">
+            <button class="seg-btn active" data-ef="pace" onclick="setEfMode('pace')">145bpm 等效配速</button>
+            <button class="seg-btn" data-ef="mpb" onclick="setEfMode('mpb')">每搏推进距离 (米/跳)</button>
+          </div>
+        </div>
+        <div class="chart-box">
+          <canvas id="ef-canvas" class="chart-canvas" height="235"></canvas>
+        </div>
+      </div>
+
+      <!-- Row 3: GitHub-Style Annual Contribution Heatmap (2022-2026) -->
+      <div class="card" style="margin-bottom:16px;">
+        <div class="card-header">
+          <div>
+            <div class="card-title">🟩 年度跑步打卡热力日历 (2022–2026)</div>
+            <div class="card-sub" id="heatmap-year-stat">像 GitHub 绿格一样记录每一天的汗水 · 玫瑰红方块代表间歇/比赛质量日（点击方块查看当场跑步）</div>
+          </div>
+          <div class="seg-group" id="heatmap-year-group"></div>
+        </div>
+        <div class="heatmap-scroll" id="heatmap-container"></div>
+      </div>
+
+      <!-- Row 4: Shoe Mileage & Rotation Tracker -->
+      <div class="card" style="margin-bottom:16px;">
+        <div class="card-header">
+          <div>
+            <div class="card-title">👟 跑鞋寿命与轮换管理舱</div>
+            <div class="card-sub">按课型自动统计磨损里程与平均配速 · 临近寿命上限自动提醒换鞋防伤</div>
+          </div>
+          <button id="add-shoe-btn" class="btn btn-primary" onclick="openShoeModal()">➕ 新增 / 管理跑鞋</button>
+        </div>
+        <div class="shoe-grid" id="shoe-grid"></div>
+      </div>
+
+      <!-- Row 5: Privacy-Safe Pure Geometric Neon Route Silhouette Poster Wall -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-title">🗺️ 夜光几何轨迹轮廓海报墙（近 36 场户外跑 · 零隐私坐标泄露）</div>
+            <div class="card-sub">已自动裁剪起终点门前路段并抹除真实经纬度与比例尺，仅保留纯几何形状（绿=轻松有氧 · 橙=长距离/节奏 · 红=间歇/竞速，点击看曲线）</div>
+          </div>
+        </div>
+        <div class="silhouette-grid" id="silhouette-grid"></div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Shoe Add/Edit Modal -->
+  <div id="shoe-modal" class="modal-backdrop" onclick="if(event.target===this) closeShoeModal()">
+    <div class="modal-card">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+        <span style="font-weight:700; font-size:15px;" id="shoe-modal-title">新增 / 编辑跑鞋</span>
+        <button class="btn btn-icon" onclick="closeShoeModal()">✕</button>
+      </div>
+      <input type="hidden" id="shoe-id" />
+      <div class="form-row">
+        <label>跑鞋名称 / 型号</label>
+        <input id="shoe-name" class="input" placeholder="例如：亚瑟士 Novablast 4 / 特步 160X 5.0" />
+      </div>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+        <div class="form-row">
+          <label>定位用途</label>
+          <input id="shoe-role" class="input" placeholder="日常慢跑 / 间歇 / 比赛" />
+        </div>
+        <div class="form-row">
+          <label>启用日期 (自动统计该日起跑量)</label>
+          <input id="shoe-since" type="date" class="input mono" value="2026-08-01" />
+        </div>
+      </div>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+        <div class="form-row">
+          <label>目标退役寿命 (km)</label>
+          <input id="shoe-max-km" type="number" class="input mono" value="700" />
+        </div>
+        <div class="form-row">
+          <label>启用前已有里程补偿 (km)</label>
+          <input id="shoe-init-km" type="number" class="input mono" value="0" />
+        </div>
+      </div>
+      <div class="form-row">
+        <label>自动归属课型（多选）</label>
+        <div style="display:flex; flex-wrap:wrap; gap:8px; padding-top:3px;" id="shoe-types-checks">
+          <label style="font-size:12px;"><input type="checkbox" value="easy" checked /> 轻松跑</label>
+          <label style="font-size:12px;"><input type="checkbox" value="lsd" /> 长距离</label>
+          <label style="font-size:12px;"><input type="checkbox" value="steady_mp" /> 稳态M配</label>
+          <label style="font-size:12px;"><input type="checkbox" value="easy_with_strides" /> 慢跑+冲刺</label>
+          <label style="font-size:12px;"><input type="checkbox" value="interval" /> 间歇课</label>
+          <label style="font-size:12px;"><input type="checkbox" value="tempo" /> 阈值跑</label>
+          <label style="font-size:12px;"><input type="checkbox" value="race" /> 比赛</label>
+          <label style="font-size:12px;"><input type="checkbox" value="time_trial_or_fast_tempo" /> 计时测验</label>
+        </div>
+      </div>
+      <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:14px;">
+        <button class="btn" onclick="closeShoeModal()">取消</button>
+        <button class="btn btn-primary" onclick="saveShoeForm()">保存跑鞋配置</button>
+      </div>
+    </div>
   </div>
 
   <div id="tooltip" class="chart-tooltip"></div>
