@@ -6,6 +6,7 @@ const STATE = {
   staticSleepIndex: null,
   selectedDate: null,
   historyDays: 90,
+  pmcStyle: 'garmin',
   activeTab: 'overview',
   overview: null,
   sleep: null,
@@ -274,10 +275,10 @@ function renderOverviewRight(cur, plan) {
   const lthrBpm = p.lthr_bpm ?? histRev.find(x => x.physiology?.lthr_bpm)?.physiology?.lthr_bpm;
 
   const tiles = [
-    { name: '长期有氧体能 CTL', val: lm.chronic_load_ctl, foot: `7天斜率 ${lm.ctl_ramp_7d >= 0 ? '+' : ''}${lm.ctl_ramp_7d}`, color: 'var(--primary)' },
-    { name: '短期疲劳负荷 ATL', val: lm.acute_load_atl, foot: `近7天总负荷 ${lm.load_7d}`, color: 'var(--violet)' },
-    { name: '竞技状态差 TSB', val: (lm.form_tsb >= 0 ? '+' : '') + lm.form_tsb, foot: 'CTL - ATL (-8~+5最佳)', color: tsbTone },
-    { name: '急慢负荷比 ACWR', val: lm.acwr ?? '--', foot: lm.acwr_zone === 'optimal_sweet_spot' ? '安全甜区 (0.8–1.25)' : lm.acwr_zone, color: acwrTone },
+    { name: '基础体能 (高驰42天)', val: lm.chronic_load_ctl, foot: `7天变化 ${lm.ctl_ramp_7d >= 0 ? '+' : ''}${lm.ctl_ramp_7d}`, color: 'var(--primary)' },
+    { name: '短期负荷 (佳明7天)', val: lm.acute_load_atl, foot: `最佳绿区 ${(lm.chronic_load_ctl * 0.8).toFixed(0)}–${(lm.chronic_load_ctl * 1.28).toFixed(0)}`, color: 'var(--violet)' },
+    { name: '表现状态 (体能-疲劳)', val: (lm.form_tsb >= 0 ? '+' : '') + lm.form_tsb, foot: lm.form_tsb >= 2 ? '精力充沛·适合比赛' : (lm.form_tsb >= -8 ? '良性刺激·最佳化区' : '疲劳累积·注意恢复'), color: tsbTone },
+    { name: '负荷比 (短期/长期)', val: lm.acwr ? `${lm.acwr}×` : '--', foot: lm.acwr_zone === 'optimal_sweet_spot' ? '最佳绿区 (0.8–1.28×)' : lm.acwr_zone, color: acwrTone },
     { name: '近 7 天累积跑量', val: `${lm.run_km_7d} km`, foot: `前两日连跑 ${lm.prev2_run_km} km`, color: 'var(--fg)' },
     { name: 'VO2max / 跑力指数', val: `${vo2Val ?? '--'} / ${rlVal ?? '--'}`, foot: lthrPace ? `乳酸阈 ${fmtPace(lthrPace)}/km (${lthrBpm}bpm)` : '华为有氧能力评估', color: 'var(--emerald)' },
   ];
@@ -323,100 +324,371 @@ function jumpLatest() {
   onDateSelect(STATE.overview.available_dates[0]);
 }
 
-/* ==================== CHART 1: PMC (CTL / ATL / TSB / Run km) ==================== */
+/* ==================== GARMIN x COROS TRAINING STATUS & LOAD HUB ==================== */
+const GARMIN_STATES = {
+  productive:   { key: 'productive',   label: '高效训练', short: '高效', color: '#10b981', cls: 'pill-emerald', desc: '短期负荷稳居最佳绿区，基础体能持续上升' },
+  peaking:      { key: 'peaking',      label: '巅峰状态', short: '巅峰', color: '#38bdf8', cls: 'pill-primary', desc: '前期体能底座扎实且近期疲劳消退，适合比赛或测验' },
+  maintaining:  { key: 'maintaining',  label: '平稳维持', short: '维持', color: '#eab308', cls: 'pill-amber',   desc: '近期负荷适中，足以维持当前有氧耐力水准' },
+  recovery:     { key: 'recovery',     label: '主动恢复', short: '恢复', color: '#2dd4bf', cls: 'pill-emerald', desc: '训练刺激回落，身体正在吸收前期负荷并修复' },
+  overreaching: { key: 'overreaching', label: '负荷过载', short: '过载', color: '#f43f5e', cls: 'pill-rose',    desc: '短期负荷冲出安全上限，注意减量排酸以防伤病' },
+  detraining:   { key: 'detraining',   label: '体能减退', short: '减退', color: '#64748b', cls: 'pill-primary', desc: '近期训练刺激偏低，基础有氧体能呈缓慢回落趋势' },
+};
+
+function classifyTrainingStatus(d, prev7Ctl) {
+  const lm = d.load_metrics;
+  const ctl = lm.chronic_load_ctl || 0;
+  const atl = lm.acute_load_atl || 0;
+  const tsb = lm.form_tsb || 0;
+  const acwr = lm.acwr ?? (ctl > 3 ? atl / ctl : 1.0);
+  const ramp = prev7Ctl != null ? (ctl - prev7Ctl) : (lm.ctl_ramp_7d || 0);
+
+  if (acwr > 1.30 || tsb < -11) return GARMIN_STATES.overreaching;
+  if (ctl >= 24 && tsb >= 1.8 && acwr >= 0.72 && acwr <= 1.02) return GARMIN_STATES.peaking;
+  if (acwr >= 0.92 && acwr <= 1.30 && ramp >= 0.15) return GARMIN_STATES.productive;
+  if (acwr >= 0.80 && acwr <= 1.30) return ramp >= 0.35 ? GARMIN_STATES.productive : GARMIN_STATES.maintaining;
+  if (acwr >= 0.62 && acwr < 0.80) return GARMIN_STATES.recovery;
+  return GARMIN_STATES.detraining;
+}
+
+function setPmcStyle(style) {
+  STATE.pmcStyle = style;
+  document.querySelectorAll('#pmc-style-group .seg-btn').forEach(b => {
+    b.classList.toggle('active', b.dataset.style === style);
+  });
+  document.getElementById('pmc-mode-sub').textContent = style === 'garmin'
+    ? '融合佳明「最佳负荷绿区隧道」与训练状态色带 · 短期负荷稳在绿区内即安全涨体能（点击图表任意日可回看）'
+    : '还原高驰 EvoLab「基础体能 vs 短期疲劳」与「表现状态三区间」· 一眼分辨最佳化训练期与赛前巅峰期';
+  drawPmcChart();
+}
+
+function renderLoadHubStrip(hist) {
+  const curIdx = hist.length - 1;
+  const cur = hist[curIdx];
+  const prev7Ctl = curIdx >= 7 ? hist[curIdx - 7].load_metrics.chronic_load_ctl : null;
+  const st = classifyTrainingStatus(cur, prev7Ctl);
+  const lm = cur.load_metrics;
+  const ctl = lm.chronic_load_ctl || 0;
+  const atl = lm.acute_load_atl || 0;
+  const tsb = lm.form_tsb || 0;
+  const acwr = lm.acwr ?? 1.0;
+  const optLo = (ctl * 0.80).toFixed(0);
+  const optHi = (ctl * 1.28).toFixed(0);
+
+  // Map acwr (0.50 -> 0%, 0.80 -> 25%, 1.28 -> 72%, 1.65 -> 100%)
+  let ptrPct;
+  if (acwr <= 0.80) ptrPct = clamp(3, 25, ((acwr - 0.50) / 0.30) * 25);
+  else if (acwr <= 1.28) ptrPct = 25 + ((acwr - 0.80) / 0.48) * 47;
+  else ptrPct = clamp(72, 97, 72 + ((acwr - 1.28) / 0.37) * 28);
+
+  const rangeDelta = (ctl - (hist[0]?.load_metrics?.chronic_load_ctl || ctl));
+  const formZone = tsb > 2.0
+    ? { txt: '巅峰充沛区', col: '#38bdf8', hint: '疲劳已褪去，身体轻盈适合破PB' }
+    : (tsb >= -8.5
+        ? { txt: '最佳化刺激区', col: '#10b981', hint: '高驰推荐日常进阶区间 (-8 ~ +2)' }
+        : { txt: '高疲劳累积区', col: '#f43f5e', hint: '短期冲击偏大，宜安排慢摇或休息' });
+
+  document.getElementById('load-hub-strip').innerHTML = `
+    <div class="hub-box">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <span class="kpi-name">训练状态 (Garmin)</span>
+        <span class="mono" style="font-size:11.5px; color:var(--muted);">${cur.day}</span>
+      </div>
+      <div style="display:flex; align-items:center; gap:8px; margin:6px 0 3px;">
+        <span style="width:10px; height:10px; border-radius:50%; background:${st.color}; box-shadow:0 0 8px ${st.color};"></span>
+        <span style="font-size:18px; font-weight:800; color:${st.color};">${st.label}</span>
+      </div>
+      <div style="font-size:11.5px; color:var(--muted);">${st.desc}</div>
+    </div>
+
+    <div class="hub-box">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <span class="kpi-name">短期负荷 vs 最佳绿区</span>
+        <span class="mono" style="font-size:12px;"><b>${atl.toFixed(1)}</b> <span style="color:var(--muted)">/ 绿区 ${optLo}–${optHi} (${acwr}×)</span></span>
+      </div>
+      <div class="zone-gauge-track">
+        <div class="zone-seg-low"></div>
+        <div class="zone-seg-opt"></div>
+        <div class="zone-seg-high"></div>
+        <div class="zone-pointer" style="left:${ptrPct.toFixed(1)}%;"></div>
+      </div>
+      <div style="display:flex; justify-content:space-between; font-size:11px; color:var(--subtle);" class="mono">
+        <span>偏低 &lt;0.8×</span>
+        <span style="color:var(--emerald); font-weight:600;">最佳区间 0.8–1.28×</span>
+        <span>过载 &gt;1.3×</span>
+      </div>
+    </div>
+
+    <div class="hub-box">
+      <div class="kpi-name">基础体能 (COROS 42天)</div>
+      <div class="mono" style="font-size:20px; font-weight:800; color:var(--primary); margin:4px 0 2px;">
+        ${ctl.toFixed(1)}
+        <span style="font-size:12px; font-weight:600; color:${rangeDelta >= 0 ? 'var(--emerald)' : 'var(--amber)'};">
+          (${rangeDelta >= 0 ? '+' : ''}${rangeDelta.toFixed(1)})
+        </span>
+      </div>
+      <div style="font-size:11.5px; color:var(--muted);">近 ${hist.length} 天有氧耐力底盘变化</div>
+    </div>
+
+    <div class="hub-box">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <span class="kpi-name">表现状态 (COROS 趋势)</span>
+        <span class="mono" style="font-weight:700; color:${formZone.col};">${tsb >= 0 ? '+' : ''}${tsb.toFixed(1)}</span>
+      </div>
+      <div style="font-size:15.5px; font-weight:800; color:${formZone.col}; margin:5px 0 2px;">${formZone.txt}</div>
+      <div style="font-size:11.5px; color:var(--muted);">${formZone.hint}</div>
+    </div>
+  `;
+
+  const leg = document.getElementById('pmc-legend-row');
+  if (STATE.pmcStyle === 'garmin') {
+    leg.innerHTML = `
+      <div class="legend-items">
+        <span class="legend-item"><i style="width:14px; height:9px; border-radius:3px; background:rgba(16,185,129,0.28); border:1px dashed #10b981; display:inline-block;"></i>最佳短期负荷隧道 (0.8–1.28×)</span>
+        <span class="legend-item"><i style="width:12px; height:3px; background:#10b981; display:inline-block;"></i>短期负荷 (7天压力 · 超限变红)</span>
+        <span class="legend-item"><i style="width:12px; height:2px; border-top:2px dashed #38bdf8; display:inline-block;"></i>基础体能 (42天底座)</span>
+        <span class="legend-item"><i style="width:8px; height:9px; border-radius:2px; background:#f59e0b; display:inline-block;"></i>底部柱 = 每日单次训练负荷</span>
+      </div>
+      <span class="mono" style="font-size:11.5px;">顶部色带 = 佳明每日训练状态演变</span>
+    `;
+  } else {
+    leg.innerHTML = `
+      <div class="legend-items">
+        <span class="legend-item"><i style="width:12px; height:9px; border-radius:2px; background:rgba(56,189,248,0.28); border-top:2px solid #38bdf8; display:inline-block;"></i>基础体能 (42天长期耐力)</span>
+        <span class="legend-item"><i style="width:12px; height:3px; background:#f472b6; display:inline-block;"></i>短期疲劳冲击 (7天负荷)</span>
+        <span class="legend-item"><i style="width:10px; height:10px; border-radius:50%; background:#10b981; display:inline-block;"></i>下方曲线 = 表现状态 (巅峰 / 最佳化 / 疲劳过载)</span>
+      </div>
+      <span class="mono" style="font-size:11.5px;">参照 COROS Training Hub 体能管理双图</span>
+    `;
+  }
+}
+
 function drawPmcChart() {
-  const setup = setupCanvas('pmc-canvas', 260);
+  const setup = setupCanvas('pmc-canvas', 330);
   if (!setup || !STATE.overview) return;
   const { canvas, ctx, w, h } = setup;
   const hist = STATE.overview.readiness.history;
   if (!hist.length) return;
 
+  renderLoadHubStrip(hist);
+
   const muted = cssVar('--muted', '#8fa1b8');
   const grid = cssVar('--border', 'rgba(148,163,184,0.14)');
-  const cCtl = cssVar('--primary', '#38bdf8');
-  const cAtl = '#c084fc';
-  const cOk = cssVar('--emerald', '#10b981');
-  const cWarn = cssVar('--amber', '#f59e0b');
-
-  const padL = 42, padR = 42, padT = 16, padB = 185;
-  const topH = padB - padT;
-  const botTop = 196, botH = h - 24 - botTop;
+  const fg = cssVar('--fg', '#edf2f7');
+  const padL = 44, padR = 52;
   const plotW = w - padL - padR;
   const n = hist.length;
   const xAt = i => padL + (n === 1 ? plotW / 2 : (i / (n - 1)) * plotW);
 
-  const maxLoad = Math.max(45, ...hist.map(d => Math.max(d.load_metrics.chronic_load_ctl || 0, d.load_metrics.acute_load_atl || 0))) * 1.12;
-  const minLoad = Math.max(0, Math.min(...hist.map(d => Math.min(d.load_metrics.chronic_load_ctl || 20, d.load_metrics.acute_load_atl || 20))) - 6);
-  const yLoad = v => padT + ((maxLoad - v) / (maxLoad - minLoad)) * topH;
+  const states = hist.map((d, i) => classifyTrainingStatus(d, i >= 7 ? hist[i - 7].load_metrics.chronic_load_ctl : null));
+  const selIdx = hist.findIndex(d => d.day === STATE.selectedDate);
 
-  const maxKm = Math.max(18, ...hist.map(d => d.load_metrics.run_km || 0));
+  if (STATE.pmcStyle === 'garmin') {
+    // ===== VIEW A: GARMIN GREEN TUNNEL + STATUS RIBBON + DAILY LOAD BARS =====
+    const ribTop = 6, ribH = 18;
+    const mainTop = 36, mainBot = 232, mainH = mainBot - mainTop;
+    const barTop = 248, barBot = h - 24, barH = barBot - barTop;
 
-  // Top grid
-  ctx.font = '11.5px ui-monospace, SFMono-Regular, monospace';
-  for (let s = 0; s <= 4; s++) {
-    const val = minLoad + (s / 4) * (maxLoad - minLoad);
-    const y = yLoad(val);
-    ctx.strokeStyle = grid;
-    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
-    ctx.fillStyle = muted; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
-    ctx.fillText(val.toFixed(0), padL - 6, y);
+    // 1. Top Garmin Training Status Timeline Ribbon
+    const segW = n > 1 ? plotW / (n - 1) : plotW;
+    let runStart = 0;
+    for (let i = 0; i <= n; i++) {
+      if (i === n || states[i].key !== states[runStart].key) {
+        const x0 = i === 1 && n === 1 ? padL : Math.max(padL, xAt(runStart) - segW * 0.5);
+        const x1 = i === n ? (w - padR) : Math.min(w - padR, xAt(i - 1) + segW * 0.5);
+        const st = states[runStart];
+        ctx.fillStyle = st.color;
+        ctx.globalAlpha = 0.82;
+        ctx.fillRect(x0, ribTop, Math.max(1.5, x1 - x0), ribH);
+        ctx.globalAlpha = 1;
+        if (x1 - x0 >= 44) {
+          ctx.fillStyle = '#071019';
+          ctx.font = 'bold 11px sans-serif';
+          ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+          ctx.fillText(st.label, (x0 + x1) / 2, ribTop + ribH / 2 + 0.5);
+        }
+        runStart = i;
+      }
+    }
+    ctx.fillStyle = muted; ctx.font = '11px sans-serif'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+    ctx.fillText('状态', padL - 6, ribTop + ribH / 2);
+
+    // 2. Main Plot: Optimal Green Tunnel (0.80*CTL .. 1.28*CTL) + CTL + ATL
+    const hiVals = hist.map(d => Math.max((d.load_metrics.chronic_load_ctl || 0) * 1.36, d.load_metrics.acute_load_atl || 0));
+    const loVals = hist.map(d => Math.min((d.load_metrics.chronic_load_ctl || 20) * 0.72, d.load_metrics.acute_load_atl || 20));
+    const maxLoad = Math.max(42, ...hiVals) + 4;
+    const minLoad = Math.max(0, Math.min(...loVals) - 4);
+    const yLoad = v => mainTop + ((maxLoad - v) / Math.max(1, maxLoad - minLoad)) * mainH;
+
+    ctx.font = '11.5px ui-monospace, SFMono-Regular, monospace';
+    for (let s = 0; s <= 4; s++) {
+      const val = minLoad + (s / 4) * (maxLoad - minLoad);
+      const y = yLoad(val);
+      ctx.strokeStyle = grid; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
+      ctx.fillStyle = muted; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+      ctx.fillText(val.toFixed(0), padL - 6, y);
+    }
+
+    // Green Optimal Tunnel Polygon
+    ctx.beginPath();
+    hist.forEach((d, i) => {
+      const x = xAt(i), y = yLoad((d.load_metrics.chronic_load_ctl || 0) * 1.28);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    for (let i = n - 1; i >= 0; i--) {
+      ctx.lineTo(xAt(i), yLoad((hist[i].load_metrics.chronic_load_ctl || 0) * 0.80));
+    }
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(16, 185, 129, 0.17)';
+    ctx.fill();
+
+    // Tunnel upper & lower subtle dashed bounds
+    ctx.setLineDash([3, 3]); ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(16, 185, 129, 0.45)';
+    ctx.beginPath();
+    hist.forEach((d, i) => { const x = xAt(i), y = yLoad((d.load_metrics.chronic_load_ctl || 0) * 1.28); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); });
+    ctx.stroke();
+    ctx.beginPath();
+    hist.forEach((d, i) => { const x = xAt(i), y = yLoad((d.load_metrics.chronic_load_ctl || 0) * 0.80); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); });
+    ctx.stroke();
+
+    // Base Fitness (42d CTL) smooth dashed cyan line
+    ctx.setLineDash([6, 4]); ctx.lineWidth = 2.0; ctx.strokeStyle = '#38bdf8';
+    ctx.beginPath();
+    hist.forEach((d, i) => { const x = xAt(i), y = yLoad(d.load_metrics.chronic_load_ctl); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); });
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Acute Load (7d ATL) dynamic color-coded segments (Green in tunnel, Rose above, Sky below!)
+    const pointColor = d => {
+      const ctl = d.load_metrics.chronic_load_ctl || 1;
+      const r = (d.load_metrics.acute_load_atl || 0) / ctl;
+      if (r > 1.30) return '#f43f5e';
+      if (r > 1.22) return '#f59e0b';
+      if (r < 0.80) return '#38bdf8';
+      return '#10b981';
+    };
+    ctx.lineWidth = 2.5;
+    for (let i = 0; i < n - 1; i++) {
+      ctx.strokeStyle = pointColor(hist[i + 1]);
+      ctx.beginPath();
+      ctx.moveTo(xAt(i), yLoad(hist[i].load_metrics.acute_load_atl));
+      ctx.lineTo(xAt(i + 1), yLoad(hist[i + 1].load_metrics.acute_load_atl));
+      ctx.stroke();
+    }
+    const dotR = n > 120 ? 2.0 : 3.1;
+    hist.forEach((d, i) => {
+      ctx.fillStyle = pointColor(d);
+      ctx.beginPath(); ctx.arc(xAt(i), yLoad(d.load_metrics.acute_load_atl), dotR, 0, Math.PI * 2); ctx.fill();
+    });
+
+    // Right-axis direct labels
+    const lastD = hist[n - 1].load_metrics;
+    ctx.font = 'bold 11px ui-monospace, monospace'; ctx.textAlign = 'left';
+    ctx.fillStyle = '#38bdf8'; ctx.fillText(`体能 ${lastD.chronic_load_ctl.toFixed(0)}`, w - padR + 4, yLoad(lastD.chronic_load_ctl));
+    ctx.fillStyle = pointColor(hist[n - 1]); ctx.fillText(`短期 ${lastD.acute_load_atl.toFixed(0)}`, w - padR + 4, yLoad(lastD.acute_load_atl) + (Math.abs(yLoad(lastD.acute_load_atl) - yLoad(lastD.chronic_load_ctl)) < 12 ? -11 : 0));
+
+    // 3. Bottom Sub-Track: Daily Single-Session Training Load Bars
+    ctx.strokeStyle = grid; ctx.beginPath(); ctx.moveTo(padL, barBot); ctx.lineTo(w - padR, barBot); ctx.stroke();
+    ctx.fillStyle = muted; ctx.font = '11px sans-serif'; ctx.textAlign = 'right';
+    ctx.fillText('日负荷', padL - 6, barTop + barH / 2);
+
+    const maxDayLd = Math.max(70, ...hist.map(d => d.load_metrics.day_load || 0));
+    const barW = Math.max(2.5, Math.min(11, (plotW / n) * 0.64));
+    hist.forEach((d, i) => {
+      const ld = d.load_metrics.day_load || 0;
+      if (ld <= 0) return;
+      const bh = Math.max(2, (ld / maxDayLd) * barH);
+      ctx.fillStyle = ld >= 55 ? '#f43f5e' : (ld >= 35 ? '#f59e0b' : '#10b981');
+      ctx.globalAlpha = 0.85;
+      ctx.fillRect(xAt(i) - barW / 2, barBot - bh, barW, bh);
+      ctx.globalAlpha = 1;
+    });
+  } else {
+    // ===== VIEW B: COROS EVOLAB BASE FITNESS / LOAD IMPACT + 3-ZONE FORM =====
+    const topT = 14, topB = 172, topH = topB - topT;
+    const botT = 192, botB = h - 24, botH = botB - botT;
+
+    const allLoads = hist.flatMap(d => [d.load_metrics.chronic_load_ctl || 0, d.load_metrics.acute_load_atl || 0]);
+    const maxL = Math.max(45, ...allLoads) + 5;
+    const minL = Math.max(0, Math.min(...allLoads) - 5);
+    const yTop = v => topT + ((maxL - v) / Math.max(1, maxL - minL)) * topH;
+
+    ctx.font = '11.5px ui-monospace, SFMono-Regular, monospace';
+    for (let s = 0; s <= 3; s++) {
+      const val = minL + (s / 3) * (maxL - minL);
+      const y = yTop(val);
+      ctx.strokeStyle = grid; ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
+      ctx.fillStyle = muted; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+      ctx.fillText(val.toFixed(0), padL - 6, y);
+    }
+
+    // COROS Base Fitness filled mountain (42d)
+    ctx.beginPath();
+    hist.forEach((d, i) => { const x = xAt(i), y = yTop(d.load_metrics.chronic_load_ctl); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); });
+    ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2.6; ctx.stroke();
+    ctx.lineTo(xAt(n - 1), topB); ctx.lineTo(xAt(0), topB); ctx.closePath();
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.16)'; ctx.fill();
+
+    // COROS Short-Term Load Impact (7d)
+    ctx.beginPath();
+    hist.forEach((d, i) => { const x = xAt(i), y = yTop(d.load_metrics.acute_load_atl); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); });
+    ctx.strokeStyle = '#f472b6'; ctx.lineWidth = 2.1; ctx.stroke();
+
+    // Lower COROS Form / Intensity Trend (-20 .. +15) with colored background bands!
+    const fMin = -20, fMax = 15;
+    const yForm = v => botT + ((fMax - clamp(fMin, fMax, v)) / (fMax - fMin)) * botH;
+
+    // 3 Zone Horizontal Bands: Peaking (+2..+15), Optimal (-8..+2), Overloaded (-20..-8)
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.11)';
+    ctx.fillRect(padL, yForm(15), plotW, yForm(2) - yForm(15));
+    ctx.fillStyle = 'rgba(16, 185, 129, 0.14)';
+    ctx.fillRect(padL, yForm(2), plotW, yForm(-8) - yForm(2));
+    ctx.fillStyle = 'rgba(244, 63, 94, 0.11)';
+    ctx.fillRect(padL, yForm(-8), plotW, yForm(-20) - yForm(-8));
+
+    // Zero line
+    ctx.setLineDash([4, 3]); ctx.strokeStyle = 'rgba(148,163,184,0.4)';
+    ctx.beginPath(); ctx.moveTo(padL, yForm(0)); ctx.lineTo(w - padR, yForm(0)); ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Zone labels on right & Y values on left
+    ctx.font = '11px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#38bdf8'; ctx.fillText('巅峰区', w - padR + 5, (yForm(15) + yForm(2)) / 2);
+    ctx.fillStyle = '#10b981'; ctx.fillText('最佳化', w - padR + 5, (yForm(2) + yForm(-8)) / 2);
+    ctx.fillStyle = '#f43f5e'; ctx.fillText('高疲劳', w - padR + 5, (yForm(-8) + yForm(-20)) / 2);
+
+    ctx.font = '11px ui-monospace, monospace'; ctx.textAlign = 'right'; ctx.fillStyle = muted;
+    [10, 0, -10].forEach(fv => ctx.fillText(fv > 0 ? `+${fv}` : `${fv}`, padL - 6, yForm(fv)));
+
+    // Form curve
+    ctx.beginPath();
+    hist.forEach((d, i) => {
+      const x = xAt(i), y = yForm(d.load_metrics.form_tsb || 0);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.strokeStyle = '#10b981'; ctx.lineWidth = 2.2; ctx.stroke();
   }
 
-  // Daily Run km subtle bars in top panel
-  const barW = Math.max(2, Math.min(10, (plotW / n) * 0.62));
-  hist.forEach((d, i) => {
-    const km = d.load_metrics.run_km || 0;
-    if (km <= 0) return;
-    const bh = (km / maxKm) * (topH * 0.52);
-    ctx.fillStyle = 'rgba(148, 163, 184, 0.20)';
-    ctx.fillRect(xAt(i) - barW / 2, padB - bh, barW, bh);
-  });
+  // Selected Date Vertical Highlight Line
+  if (selIdx >= 0) {
+    const sx = xAt(selIdx);
+    ctx.save();
+    ctx.setLineDash([3, 3]);
+    ctx.strokeStyle = fg;
+    ctx.globalAlpha = 0.45;
+    ctx.beginPath(); ctx.moveTo(sx, 28); ctx.lineTo(sx, h - 24); ctx.stroke();
+    ctx.restore();
+  }
 
-  // CTL area + line
-  ctx.beginPath();
-  hist.forEach((d, i) => {
-    const x = xAt(i), y = yLoad(d.load_metrics.chronic_load_ctl);
-    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-  });
-  ctx.strokeStyle = cCtl; ctx.lineWidth = 2.4; ctx.stroke();
-  ctx.lineTo(xAt(n - 1), padB); ctx.lineTo(xAt(0), padB); ctx.closePath();
-  ctx.fillStyle = 'rgba(56, 189, 248, 0.10)'; ctx.fill();
-
-  // ATL line
-  ctx.beginPath();
-  hist.forEach((d, i) => {
-    const x = xAt(i), y = yLoad(d.load_metrics.acute_load_atl);
-    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-  });
-  ctx.strokeStyle = cAtl; ctx.lineWidth = 1.9; ctx.stroke();
-
-  // Bottom TSB sub-panel (-20 to +15)
-  const yTsbZero = botTop + botH * 0.42;
-  ctx.strokeStyle = grid;
-  ctx.beginPath(); ctx.moveTo(padL, yTsbZero); ctx.lineTo(w - padR, yTsbZero); ctx.stroke();
-  ctx.fillStyle = muted; ctx.textAlign = 'right';
-  ctx.fillText('TSB 0', padL - 6, yTsbZero);
-
-  const tsbScale = (botH * 0.5) / 18;
-  hist.forEach((d, i) => {
-    const tsb = d.load_metrics.form_tsb || 0;
-    const x = xAt(i) - barW / 2;
-    const hBar = clamp(-botH * 0.55, botH * 0.42, tsb * tsbScale);
-    ctx.fillStyle = tsb >= 0 ? cOk : (tsb >= -8 ? cCtl : cWarn);
-    ctx.globalAlpha = 0.78;
-    if (hBar >= 0) ctx.fillRect(x, yTsbZero - hBar, barW, hBar);
-    else ctx.fillRect(x, yTsbZero, barW, -hBar);
-    ctx.globalAlpha = 1;
-  });
-
-  // X date labels
+  // X-axis date ticks
+  ctx.font = '11.5px ui-monospace, SFMono-Regular, monospace';
   ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.fillStyle = muted;
   const step = Math.max(1, Math.floor(n / 8));
   for (let i = 0; i < n; i += step) {
     ctx.fillText(hist[i].day.slice(5), xAt(i), h - 18);
   }
 
-  // Hover & Click handler
+  // Rich Garmin x COROS Plain-Chinese Tooltip & Click Time-Travel
   canvas.onmousemove = ev => {
     const r = canvas.getBoundingClientRect();
     const mx = ev.clientX - r.left;
@@ -424,12 +696,19 @@ function drawPmcChart() {
     if (idx < 0 || idx >= n) { hideTooltip(); return; }
     const d = hist[idx];
     const lm = d.load_metrics;
+    const st = states[idx];
+    const optLo = (lm.chronic_load_ctl * 0.80).toFixed(0);
+    const optHi = (lm.chronic_load_ctl * 1.28).toFixed(0);
     showTooltip(ev, `
-      <div class="mono" style="font-weight:700; margin-bottom:4px;">${d.day} · 准备度 ${d.readiness_score} 分</div>
-      <div class="mono">体能 CTL: <b style="color:${cCtl}">${lm.chronic_load_ctl}</b> | 疲劳 ATL: <b style="color:${cAtl}">${lm.acute_load_atl}</b></div>
-      <div class="mono">状态 TSB: <b>${lm.form_tsb >= 0 ? '+' : ''}${lm.form_tsb}</b> | ACWR: <b>${lm.acwr ?? '--'}</b></div>
-      <div class="mono">当日跑量: <b>${lm.run_km} km</b> (负荷 ${lm.day_load})</div>
-      <div style="color:var(--muted); margin-top:3px;">点击切换到该日详情</div>
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:5px;">
+        <b class="mono">${d.day}</b>
+        <span style="color:${st.color}; font-weight:700;">● ${st.label}</span>
+      </div>
+      <div class="mono">短期负荷 (7天): <b>${lm.acute_load_atl}</b> <span style="color:var(--muted)">(最佳绿区 ${optLo}–${optHi})</span></div>
+      <div class="mono">基础体能 (42天): <b style="color:#38bdf8">${lm.chronic_load_ctl}</b> ｜ 负荷比: <b>${lm.acwr ?? '--'}×</b></div>
+      <div class="mono">表现状态 (体能-疲劳): <b>${lm.form_tsb >= 0 ? '+' : ''}${lm.form_tsb}</b> ｜ 准备度: <b>${d.readiness_score}分</b></div>
+      <div class="mono" style="margin-top:3px;">当日训练: <b>${lm.run_km} km</b> (单日负荷 ${lm.day_load})</div>
+      <div style="color:var(--muted); font-size:11px; margin-top:3px;">点击可切换到该日查看睡眠与详情</div>
     `);
   };
   canvas.onmouseleave = hideTooltip;

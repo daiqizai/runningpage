@@ -93,22 +93,35 @@
         </div>
       </div>
 
-      <!-- PMC Chart: CTL / ATL / TSB / Daily Run -->
+      <!-- Garmin x COROS Style Training Status & Load Hub -->
       <div class="card" style="margin-bottom:16px;">
         <div class="card-header">
           <div>
-            <div class="card-title">体能-疲劳-状态趋势图 (PMC: CTL / ATL / TSB &amp; 每日跑量)</div>
-            <div class="card-sub">蓝线=长期有氧体能 CTL(42d) · 紫红线=短期疲劳 ATL(7d) · 底部色柱=竞技状态 TSB(CTL-ATL) · 点击任意日期可回溯</div>
+            <div class="card-title">训练状态与体能负荷管理</div>
+            <div class="card-sub" id="pmc-mode-sub">融合佳明「最佳负荷绿区隧道」与训练状态色带 · 短期负荷稳在绿区内即安全涨体能（点击图表任意日可回看）</div>
           </div>
-          <div class="seg-group" id="pmc-range-group">
-            <button class="seg-btn" onclick="setHistoryDays(30)">30天</button>
-            <button class="seg-btn active" onclick="setHistoryDays(90)">90天</button>
-            <button class="seg-btn" onclick="setHistoryDays(180)">180天</button>
-            <button class="seg-btn" onclick="setHistoryDays(365)">1年</button>
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px;">
+            <div class="seg-group" id="pmc-style-group">
+              <button class="seg-btn active" data-style="garmin" onclick="setPmcStyle('garmin')">佳明·绿区隧道</button>
+              <button class="seg-btn" data-style="coros" onclick="setPmcStyle('coros')">高驰·体能与表现</button>
+            </div>
+            <div class="seg-group" id="pmc-range-group">
+              <button class="seg-btn" onclick="setHistoryDays(30)">30天</button>
+              <button class="seg-btn active" onclick="setHistoryDays(90)">90天</button>
+              <button class="seg-btn" onclick="setHistoryDays(180)">180天</button>
+              <button class="seg-btn" onclick="setHistoryDays(365)">1年</button>
+            </div>
           </div>
         </div>
+
+        <!-- 4-Box Garmin/COROS Status & Optimal Load Strip -->
+        <div class="load-hub-strip" id="load-hub-strip"></div>
+
+        <!-- Clear Visual Legend -->
+        <div class="chart-legend-row" id="pmc-legend-row"></div>
+
         <div class="chart-box">
-          <canvas id="pmc-canvas" class="chart-canvas" height="260"></canvas>
+          <canvas id="pmc-canvas" class="chart-canvas" height="330"></canvas>
         </div>
       </div>
 
