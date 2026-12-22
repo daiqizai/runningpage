@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import shutil
+import tempfile
 from pathlib import Path
 
 from analytics import compute_insights_payload, resolve_gear_path
@@ -59,7 +60,14 @@ def export_all() -> dict:
     (DATA_DIR / "sleep").mkdir(parents=True, exist_ok=True)
     (DATA_DIR / "streams").mkdir(parents=True, exist_ok=True)
 
-    with open_ro_db(db_path) as conn:
+    with tempfile.TemporaryDirectory(prefix="runner_export_") as tmpdir:
+        local_db = Path(tmpdir) / "health.sqlite"
+        shutil.copyfile(db_path, local_db)
+        return _export_from_db(local_db, db_path, plan_path)
+
+
+def _export_from_db(local_db: Path, orig_db_path: Path, plan_path: Path) -> dict:
+    with open_ro_db(local_db) as conn:
         # 1. Overview (full 365-day readiness & PMC history + plan + career KPIs)
         r_data = compute_readiness_series(conn, None, 365)
         p_data = evaluate_plan(conn, plan_path, r_data["target_date"])
@@ -74,7 +82,6 @@ def export_all() -> dict:
         })
 
         # 2. All Huawei Sleep + PPG beat-to-beat nights
-        first_sleep = get_sleep_detail(conn, None)
         all_nights = [
             r["day"]
             for r in conn.execute(
@@ -85,14 +92,15 @@ def export_all() -> dict:
                 """
             ).fetchall()
         ]
+        sleep_cache = {}
         exported_nights = []
         for night in all_nights:
             detail = get_sleep_detail(conn, night)
             if detail.get("selected_date") == night:
                 exported_nights.append(night)
-        # Re-stamp available_nights with full exported list and save each night
+                sleep_cache[night] = detail
         for night in exported_nights:
-            detail = get_sleep_detail(conn, night)
+            detail = sleep_cache[night]
             detail["available_nights"] = exported_nights
             write_json(DATA_DIR / "sleep" / f"{night}.json", detail)
 
@@ -133,7 +141,7 @@ def export_all() -> dict:
             stream_count += 1
 
         # 5. Advanced Insights (PR Wall, Race Predictor, Eddington, EF Curve, Heatmap, Gear, Privacy-Safe Silhouettes)
-        insights = compute_insights_payload(conn, resolve_gear_path(db_path))
+        insights = compute_insights_payload(conn, resolve_gear_path(orig_db_path))
         write_json(DATA_DIR / "insights.json", insights)
 
     total_bytes = sum(f.stat().st_size for f in DATA_DIR.rglob("*.json"))
